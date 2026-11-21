@@ -198,16 +198,14 @@ def config_from_args(args):
     return validate_config(overrides)
 
 
-def build_engine(config):
-    config = validate_config(config)
-
+def setup_model_cache():
     os.environ.setdefault("PADDLE_PDX_CACHE_HOME", str(CACHE / "paddlex"))
     os.environ.setdefault("PADDLE_HOME", str(CACHE / "paddle"))
     os.environ.setdefault("HF_HOME", str(CACHE / "huggingface"))
     os.environ.setdefault("PADDLE_PDX_MODEL_SOURCE", "BOS")
 
-    started = time.perf_counter()
 
+def check_device(config):
     if config["device"].startswith("gpu"):
         import paddle
 
@@ -219,6 +217,25 @@ def build_engine(config):
                 "or run with --device cpu."
             )
 
+
+def cached_model_dir(config, kind):
+    """Reuse an existing read-only cache without writing outside this project."""
+    name = config[f"text_{kind}_model_name"]
+    legacy = Path.home() / ".paddlex" / "official_models" / name
+    local = CACHE / "paddlex" / "official_models" / name
+
+    if legacy.is_dir() and not local.is_dir():
+        return {f"text_{kind}_model_dir": str(legacy)}
+
+    return {}
+
+
+def build_engine(config):
+    config = validate_config(config)
+    setup_model_cache()
+    started = time.perf_counter()
+    check_device(config)
+
     from paddleocr import PaddleOCR
 
     kwargs = {
@@ -227,17 +244,32 @@ def build_engine(config):
         if key not in ("scale", "min_text_length")
     }
 
-    # Reuse an existing read-only cache without writing outside this project.
     for kind in ("detection", "recognition"):
-        name = config[f"text_{kind}_model_name"]
-        legacy = Path.home() / ".paddlex" / "official_models" / name
-        local = CACHE / "paddlex" / "official_models" / name
-
-        if legacy.is_dir() and not local.is_dir():
-            kwargs[f"text_{kind}_model_dir"] = str(legacy)
+        kwargs.update(cached_model_dir(config, kind))
 
     engine = PaddleOCR(**kwargs)
     return engine, time.perf_counter() - started
+
+
+def build_recognizer(config):
+    """Load only the text recognizer so template boxes skip text detection."""
+    config = validate_config(config)
+    setup_model_cache()
+    started = time.perf_counter()
+    check_device(config)
+
+    from paddleocr import TextRecognition
+
+    kwargs = {
+        "model_name": config["text_recognition_model_name"],
+        "device": config["device"],
+        "cpu_threads": config["cpu_threads"],
+        "enable_mkldnn": config["enable_mkldnn"],
+    }
+    kwargs.update(cached_model_dir(config, "recognition"))
+
+    recognizer = TextRecognition(**kwargs)
+    return recognizer, time.perf_counter() - started
 
 
 def find_images(source, output=None, cache=CACHE, recursive=False):

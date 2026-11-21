@@ -3,6 +3,7 @@
 ocr_output/
 evaluation_output/
 experiment_output/
+template_output/
 __pycache__/
 .DS_Store
 GroundTruth/

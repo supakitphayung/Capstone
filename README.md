@@ -1,29 +1,66 @@
-# ใช้งานผ่านเว็บ React + FastAPI
+# Template Box OCR (Python only)
 
-มีหน้าเว็บสำหรับรันทั้ง 4 script พร้อมฟอร์มค่า baseline/preset, logs, ภาพผลลัพธ์, ตารางคะแนน และคู่มือ flow ภาษาไทย
-ปุ่ม GT Editor เปิด GUI เดิมบนเครื่องที่รัน backend โดยไม่ได้แก้ไข Python script ของ OCR
-
-ติดตั้ง backend และ build frontend ตาม [คู่มือ OCR Workbench](web/README.md) แล้วรันจาก project root:
+branch นี้เปลี่ยน flow หลักจากการ detect กล่องใหม่ทุกภาพมาเป็น **template box**:
+สร้าง GroundTruth ครั้งเดียว แล้วใช้กรอบใน GT เป็น template สำหรับภาพ input
+จากนั้นอ่าน OCR เฉพาะในกรอบ (recognition only) และรายงานผล pass/fail
 
 ```sh
-.venv/bin/python -m uvicorn web.backend.app.main:app --host 127.0.0.1 --port 8000 --workers 1
+python create_gt.py       # 1. สร้าง GroundTruthDraft
+python gt_editor.py       # 2. ตรวจและบันทึก GroundTruth
+python template_ocr.py    # 3. ใช้ GT เป็น template แล้วอ่าน OCR รายกรอบ
 ```
 
-เปิด **http://127.0.0.1:8000** ใช้งานบนเครื่องเดียวกัน ไม่ต้องมีบัญชีหรือ cloud hosting
+ค่าเริ่มต้นใช้ `images/1.png` + `GroundTruth/1_gt.json` เป็น template เดียว
+เปลี่ยนได้ด้วย `--template-image` และ `--template-gt`
+ทุกค่ามาจาก baseline ใน `helpers/ocr_common.py` (ไม่มี parameter experiment)
 
-# Flow การรันสั้นๆ
+## หลักการทำงาน
+
+1. `template_ocr.py` อ่านภาพ input ตาม `--input` (ค่าเริ่มต้นคือ `images/`)
+2. จับคู่ feature ระหว่าง template image กับภาพ input (SIFT + RANSAC affine)
+3. แปลงพิกัดกรอบทุกกรอบใน GT ให้ตรงกับภาพ input
+4. ครอปแต่ละกรอบแล้วส่งเข้า recognizer โดยตรง ไม่ใช้ text detector
+5. เทียบข้อความที่อ่านได้กับข้อความใน GT ด้วย CER
+   ถ้า `CER <= --cer-threshold` (ค่าเริ่มต้น `0.1`) ถือว่า **pass**
+   กรอบที่ `ignore: true` จะถูกข้าม
+
+ผลลัพธ์ถูกเขียนใน `template_output/<timestamp>/`:
+
+```text
+report.json   # ผลละเอียดทุกภาพ/ทุกกรอบ พร้อม alignment matrix
+report.csv    # ตารางต่อกรอบ เปิดใน Excel ได้ (UTF-8 BOM)
+report.md     # สรุป pass/fail อ่านง่าย
+images/       # JSON รายภาพ
+framed/       # ภาพที่วาดกรอบเขียว/แดงพร้อมข้อความ
+template.json # hash ของ template ที่ใช้
+config.json   # baseline ที่ใช้รัน
+```
+
+ตัวอย่าง:
+
 ```sh
-python create_gt.py # สร้าง GroundTruthDraft
+# รันทุกภาพ
+.venv/bin/python template_ocr.py
 
-python gt_editor.py # edit groundTruth
+# รันเฉพาะบางภาพ และเข้มงวด CER
+.venv/bin/python template_ocr.py --ids 1 3 5 8 --cer-threshold 0.0
 
-python evaluate_ocr.py # เทียบ ocr กับ groundTruth
+# ใช้ template อื่น
+.venv/bin/python template_ocr.py \
+  --template-image images/8.png \
+  --template-gt GroundTruth/8_gt.json
 ```
 
-# ตรวจ GT และทดลอง Thai/English OCR ด้วย PP-OCRv5 Mobile
+ถ้าจับคู่ layout ไม่ได้ (inliers น้อยหรือ inlier ratio ต่ำ) ภาพนั้นจะถูก mark เป็น
+`ALIGN_FAILED` ในรายงาน แทนการเดากรอบผิดตำแหน่ง
 
-ลำดับงาน: **สร้างร่าง → แก้ไขใน GUI แล้วบันทึก → ประเมิน OCR → ทดลองพารามิเตอร์กับ GT คงที่**
-ยังไม่มีการ fine-tune โมเดล ทุกสคริปต์ใช้ค่าร่วมจาก `helpers/ocr_common.py`:
+สคริปต์เดิม (`evaluate_ocr.py`, `experiment_ocr.py`) และโฟลเดอร์ `web/` ยังอยู่ใน
+branch นี้เพื่ออ้างอิง แต่ flow ใหม่ไม่ต้องใช้
+
+## ค่าโมเดล baseline
+
+ทุกสคริปต์ใช้ค่าร่วมจาก `helpers/ocr_common.py`
+(flow template ใช้เฉพาะ recognizer ส่วน detector params เก็บไว้ใน report เพื่อ traceability):
 
 ```python
 text_detection_model_name="PP-OCRv5_mobile_det"
@@ -36,23 +73,34 @@ recognizer ภาษาไทยรองรับไทย อังกฤษ �
 ([เอกสาร recognition](https://www.paddleocr.ai/main/en/version3.x/module_usage/text_recognition.html))
 คะแนนเหล่านี้ไม่ใช่คะแนนภาพฉลากของเรา ต้องวัดด้วย GT ที่คนตรวจแล้ว
 
+---
+
+# (อ้างอิง) flow เดิม: detect กล่อง + evaluate/experiment
+
+เนื้อหาด้านล่างเป็นเอกสารของสคริปต์เดิม (`evaluate_ocr.py`, `experiment_ocr.py`)
+และ web workbench ซึ่งยังอยู่ใน branch นี้เพื่ออ้างอิง แต่ไม่ใช้ใน flow template box
+
 ## โครงสร้างโปรเจกต์
 
 สคริปต์ที่เรียกใช้งานอยู่ใน root ส่วนโค้ดที่ใช้ร่วมกันอยู่ใน `helpers/`:
 
 ```text
 Capstone/
-├── create_gt.py          # สร้างร่างเฉลยด้วย OCR
-├── gt_editor.py          # GUI แก้ไขและบันทึก GT
-├── evaluate_ocr.py       # รัน OCR เทียบกับ GT
-├── experiment_ocr.py     # ทดลองพารามิเตอร์หลายชุด
+├── create_gt.py           # 1. สร้างร่างเฉลยด้วย OCR
+├── gt_editor.py           # 2. GUI แก้ไขและบันทึก GT
+├── template_ocr.py        # 3. template box OCR + pass/fail report
+├── evaluate_ocr.py        # (เดิม) รัน OCR แบบ detect + เทียบกับ GT
+├── experiment_ocr.py      # (เดิม) ทดลองพารามิเตอร์หลายชุด
 ├── helpers/
-│   ├── __init__.py       # กำหนดให้ helpers เป็น Python package
-│   ├── ocr_common.py     # ค่าตั้งโมเดล อ่าน/เขียนข้อมูล และวาดภาพ
-│   ├── ocr_metrics.py    # จับคู่กรอบและคำนวณคะแนน
-│   └── gt_document.py    # จัดการข้อมูล GT และ Undo/Redo
-├── images/              # ภาพต้นฉบับ
-├── GroundTruthDraft/    # ร่างจาก OCR
+│   ├── __init__.py        # กำหนดให้ helpers เป็น Python package
+│   ├── ocr_common.py      # ค่าตั้งโมเดล อ่าน/เขียนข้อมูล และวาดภาพ
+│   ├── ocr_metrics.py     # จับคู่กรอบและคำนวณคะแนน/CER
+│   ├── template_boxes.py  # align template box + recognize-only
+│   └── gt_document.py     # จัดการข้อมูล GT และ Undo/Redo
+├── images/               # ภาพต้นฉบับ
+├── GroundTruthDraft/     # ร่างจาก OCR
+├── GroundTruth/          # GT ที่บันทึกแล้ว (ใช้เป็น template)
+├── template_output/      # ผล pass/fail จาก template_ocr.py
 ├── README.md
 └── requirements.txt
 ```
