@@ -2,15 +2,15 @@
 from copy import deepcopy
 from pathlib import Path
 
-from PIL import Image
-
 from .ocr_common import (
     GRAY,
     GREEN,
     annotation_paths,
+    image_size,
     read_image,
     read_json,
     save_framed,
+    uvdoc_image_path,
     validate_annotations,
     write_json,
 )
@@ -18,13 +18,17 @@ from .ocr_common import (
 
 class GTDocument:
     def __init__(self, image_path, relative, draft_root, gt_root):
-        self.image_path = Path(image_path).resolve()
+        self.source_path = Path(image_path).resolve()
         self.relative = Path(relative)
         self.gt_path, self.preview_path = annotation_paths(gt_root, relative)
         draft_path, _ = annotation_paths(draft_root, relative)
 
-        with Image.open(self.image_path) as image:
-            self.width, self.height = image.size
+        # A UVDoc draft's bboxes are in unwarped coordinates, so edit on that
+        # image when create_gt saved one; the original source is kept as is.
+        uvdoc_path = uvdoc_image_path(draft_root, relative)
+        self.image_path = uvdoc_path.resolve() if uvdoc_path.exists() else self.source_path
+
+        self.width, self.height = image_size(self.image_path)
 
         if self.gt_path.exists():
             self.data = read_json(self.gt_path)

@@ -16,8 +16,11 @@ from helpers.ocr_common import (
     print_config,
     read_image,
     save_framed,
+    save_image,
     sha256_file,
     utc_now,
+    uvdoc_image_path,
+    validate_config,
     write_json,
 )
 
@@ -25,9 +28,18 @@ from helpers.ocr_common import (
 def build_draft(path, source_root, output, engine, config, font, font_size, load_seconds):
     relative = path.relative_to(source_root)
     image = read_image(path)
-    regions, elapsed = predict_regions(engine, image, config)
+    regions, elapsed, unwarped = predict_regions(engine, image, config, with_image=True)
 
     gt_path, preview_path = annotation_paths(output, relative)
+    uvdoc_path = uvdoc_image_path(output, relative)
+
+    # With UVDoc on, bboxes belong to the unwarped image: keep it beside the
+    # draft (the source stays untouched) so gt_editor opens the matching pixels.
+    if unwarped is not None:
+        save_image(uvdoc_path, unwarped)
+        image = unwarped
+    else:
+        uvdoc_path.unlink(missing_ok=True)
     data = {
         f"pos{index}": {
             "text": region["text"],
@@ -42,6 +54,7 @@ def build_draft(path, source_root, output, engine, config, font, font_size, load
         "status": "draft",
         "source": str(path),
         "image_sha256": sha256_file(path),
+        "uv_doc_image": str(uvdoc_path) if unwarped is not None else None,
         "config": config,
         "model_load_seconds": load_seconds,
         "ocr_seconds": elapsed,
@@ -64,10 +77,17 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "GroundTruthDraft")
     parser.add_argument("--recursive", action="store_true")
     parser.add_argument("--overwrite", action="store_true", help="Replace existing OCR drafts")
+    parser.add_argument(
+        "--uv-doc",
+        action="store_true",
+        help="Unwarp with UVDoc first and save <name>_gt_uv_doc.png beside each draft",
+    )
     add_ocr_arguments(parser)
     args = parser.parse_args()
 
     config = config_from_args(args)
+    if args.uv_doc:
+        config = validate_config({**config, "use_doc_unwarping": True})
     args.input = args.input.expanduser().resolve()
     args.output = args.output.expanduser().resolve()
 

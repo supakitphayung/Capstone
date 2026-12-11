@@ -20,7 +20,7 @@ from PyQt5.QtWidgets import QApplication, QToolButton
 import evaluate_ocr
 from gt_editor import Editor
 from helpers.gt_document import GTDocument
-from helpers.ocr_common import annotation_paths, read_json, write_json
+from helpers.ocr_common import annotation_paths, read_json, uvdoc_image_path, write_json
 
 
 class GTWorkflowTests(unittest.TestCase):
@@ -131,6 +131,42 @@ class GTWorkflowTests(unittest.TestCase):
         self.assertIsNone(view.preview)
 
         return created.pop()
+
+    def test_uvdoc_draft_image_is_opened_instead_of_source(self):
+        source = self.images / "warped.png"
+        Image.new("RGB", (400, 300), "white").save(source)
+        uvdoc = uvdoc_image_path(self.drafts, "warped.png")
+        uvdoc.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (200, 500), "white").save(uvdoc)
+
+        doc = GTDocument(source, "warped.png", self.drafts, self.gt)
+
+        self.assertEqual(uvdoc.name, "warped_gt_uv_doc.png")
+        self.assertEqual(doc.image_path, uvdoc.resolve())
+        self.assertEqual(doc.source_path, source.resolve())
+        self.assertEqual((doc.width, doc.height), (200, 500))
+        self.assertTrue(source.exists())
+
+        uvdoc.unlink()
+        plain = GTDocument(source, "warped.png", self.drafts, self.gt)
+        self.assertEqual(plain.image_path, source.resolve())
+
+    def test_editor_view_applies_exif_orientation(self):
+        path = self.images / "rotated.jpg"
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        Image.new("RGB", (400, 300), "white").save(path, exif=exif)
+
+        doc = GTDocument(path, "rotated.jpg", self.drafts, self.gt)
+        self.assertEqual((doc.width, doc.height), (300, 400))
+
+        self.editor.view.load_document(doc)
+        pixmap = next(
+            item.pixmap()
+            for item in self.editor.view.scene().items()
+            if hasattr(item, "pixmap")
+        )
+        self.assertEqual((pixmap.width(), pixmap.height()), (300, 400))
 
     def test_toolbar_adds_box_and_selects_text_field(self):
         key = self.draw_box()

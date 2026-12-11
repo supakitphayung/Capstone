@@ -15,12 +15,15 @@ from PIL import Image
 
 import evaluate_ocr
 import experiment_ocr
+from helpers import ocr_common
 from helpers.ocr_common import (
     BASELINE,
     add_ocr_arguments,
     build_engine,
     config_from_args,
+    image_size,
     predict_regions,
+    read_image,
     read_json,
     validate_config,
     write_json,
@@ -74,6 +77,20 @@ class OCRFilteringTests(unittest.TestCase):
             [region["id"] for region in regions],
             [1, 2, 3, 4],
         )
+
+    def test_with_image_returns_unwarped_image_only_when_uvdoc_is_on(self):
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+        engine = fake_engine(["ยา"])
+
+        _, _, unwarped = predict_regions(engine, image, validate_config(), with_image=True)
+        self.assertIsNone(unwarped)
+
+        flat = np.full((100, 200, 3), 7, dtype=np.uint8)
+        engine.predict.return_value[0]["doc_preprocessor_res"] = {"output_img": flat}
+        with patch.dict(ocr_common.BASELINE, {"use_doc_unwarping": True}):
+            config = validate_config()
+            _, _, unwarped = predict_regions(engine, image, config, with_image=True)
+        self.assertTrue((unwarped == flat).all())
 
     def test_filter_retains_roi_mapping_and_confidence_threshold(self):
         image = np.zeros((100, 200, 3), dtype=np.uint8)
@@ -312,6 +329,27 @@ class ExperimentSelectionTests(unittest.TestCase):
 
             self.assertNotIn("device = 'cpu'", stdout.getvalue())
             self.assertIn("device = 'gpu:0'", stdout.getvalue())
+
+
+class EXIFOrientationTests(unittest.TestCase):
+    def test_read_image_applies_exif_orientation_like_a_browser(self):
+        stored_width, stored_height = 40, 20
+        expected = {
+            1: (stored_height, stored_width),
+            3: (stored_height, stored_width),
+            6: (stored_width, stored_height),
+            8: (stored_width, stored_height),
+        }
+
+        with tempfile.TemporaryDirectory() as folder:
+            for orientation, (height, width) in expected.items():
+                path = Path(folder) / f"orientation-{orientation}.jpg"
+                exif = Image.Exif()
+                exif[0x0112] = orientation
+                Image.new("RGB", (stored_width, stored_height)).save(path, exif=exif)
+
+                self.assertEqual(read_image(path).shape[:2], (height, width))
+                self.assertEqual(image_size(path), (width, height))
 
 
 if __name__ == "__main__":

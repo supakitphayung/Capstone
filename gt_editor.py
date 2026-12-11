@@ -9,7 +9,7 @@ from helpers.gt_document import GTDocument
 
 try:
     from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal as Signal
-    from PyQt5.QtGui import QColor, QKeySequence, QPainter, QPen, QPixmap
+    from PyQt5.QtGui import QColor, QImageReader, QKeySequence, QPainter, QPen, QPixmap
     from PyQt5.QtWidgets import (
         QAction,
         QApplication,
@@ -32,7 +32,7 @@ except ImportError:
     try:
         # Fallback for Python versions without a PyQt5 build (e.g. Python 3.12 on Jetson ARM64).
         from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-        from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPen, QPixmap
+        from PySide6.QtGui import QAction, QColor, QImageReader, QKeySequence, QPainter, QPen, QPixmap
         from PySide6.QtWidgets import (
             QApplication,
             QCheckBox,
@@ -91,10 +91,18 @@ class ImageView(QGraphicsView):
         self.scene().clear()
         self.overlays = []
 
-        pixmap = QPixmap(str(doc.image_path))
-        if pixmap.isNull():
-            raise ValueError(f"Cannot open image: {doc.image_path}")
+        # QPixmap(path) ignores EXIF orientation, so the preview can be sideways
+        # even though GTDocument reports the rotated size. Read through
+        # QImageReader with autoTransform to match browsers and read_image().
+        reader = QImageReader(str(doc.image_path))
+        reader.setAutoTransform(True)
+        image = reader.read()
+        if image.isNull():
+            raise ValueError(
+                f"Cannot open image: {doc.image_path} ({reader.errorString()})"
+            )
 
+        pixmap = QPixmap.fromImage(image)
         self.scene().addPixmap(pixmap)
         self.setSceneRect(0, 0, doc.width, doc.height)
         self.refresh()

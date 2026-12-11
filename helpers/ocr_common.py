@@ -52,10 +52,11 @@ PARAMETER_HELP = {
 }
 
 DEVICE_HELP = "อุปกรณ์ประมวลผล: cpu หรือ gpu:N; เวลาที่วัดบน GPU เทียบกับ CPU ไม่ได้"
+UVDOC_HELP = "ดัดภาพด้วย UVDoc ก่อน OCR; bbox จะอยู่ในพิกัดของภาพที่ดัดแล้ว (create_gt --uv-doc)"
 
 # device is selectable per run and recorded in each report; GPU timings (and occasionally
 # individual recognitions) differ from CPU, so compare runs on the same device.
-FIXED = set(BASELINE) - set(PARAMETER_HELP) - {"device"}
+FIXED = set(BASELINE) - set(PARAMETER_HELP) - {"device", "use_doc_unwarping"}
 
 GREEN = (0, 170, 0)
 RED = (255, 0, 0)
@@ -126,6 +127,9 @@ def validate_config(overrides=None):
     if config["text_det_limit_type"] not in ("min", "max"):
         raise ValueError("text_det_limit_type must be min or max")
 
+    if type(config["use_doc_unwarping"]) is not bool:
+        raise ValueError("use_doc_unwarping must be true or false")
+
     return config
 
 
@@ -135,6 +139,8 @@ def describe_config(config):
     for key, value in validate_config(config).items():
         if key == "device":
             description = DEVICE_HELP
+        elif key == "use_doc_unwarping":
+            description = UVDOC_HELP
         else:
             description = PARAMETER_HELP.get(key, "ค่าคงที่ในการทดลอง")
 
@@ -308,6 +314,51 @@ def find_images(source, output=None, cache=CACHE, recursive=False):
     return images
 
 
+EXIF_ORIENTATION_TAG = 0x0112
+
+
+def read_exif_orientation(path):
+    """Return the EXIF orientation tag, or 1 when it is missing/unreadable."""
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            return int(image.getexif().get(EXIF_ORIENTATION_TAG, 1) or 1)
+    except Exception:
+        return 1
+
+
+def apply_exif_orientation(image, orientation, cv2):
+    """Rotate/mirror a decoded image so it matches what browsers preview."""
+    if orientation == 2:
+        return cv2.flip(image, 1)
+    if orientation == 3:
+        return cv2.rotate(image, cv2.ROTATE_180)
+    if orientation == 4:
+        return cv2.flip(image, 0)
+    if orientation == 5:
+        return cv2.transpose(image)
+    if orientation == 6:
+        return cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+    if orientation == 7:
+        return cv2.rotate(cv2.transpose(image), cv2.ROTATE_180)
+    if orientation == 8:
+        return cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return image
+
+
+def image_size(path):
+    """Return (width, height) after applying EXIF orientation."""
+    from PIL import Image
+
+    with Image.open(path) as image:
+        width, height = image.size
+
+    if read_exif_orientation(path) in (5, 6, 7, 8):
+        return height, width
+    return width, height
+
+
 def read_image(path, cv2=None, np=None):
     if cv2 is None:
         import cv2
@@ -321,6 +372,10 @@ def read_image(path, cv2=None, np=None):
 
     if image.dtype != np.uint8:
         raise ValueError("Only 8-bit images are supported")
+
+    # cv2.imdecode ignores EXIF orientation, while browsers apply it. Rotate
+    # here so OCR, annotations and previews all use the same visible pixels.
+    image = apply_exif_orientation(image, read_exif_orientation(path), cv2)
 
     if image.ndim == 2:
         return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
@@ -356,7 +411,10 @@ def is_meaningful_text(text, min_length):
     return not all(unicodedata.category(char).startswith("M") for char in characters)
 
 
-def predict_regions(engine, image, config, roi=None, min_confidence=None):
+def predict_regions(engine, image, config, roi=None, min_confidence=None, with_image=False):
+    """Return (regions, elapsed); with_image=True adds the UVDoc-unwarped image
+    (None when use_doc_unwarping is off). With unwarping, bboxes are in that
+    image's coordinates, not the original's."""
     import cv2
     import numpy as np
 
@@ -434,7 +492,16 @@ def predict_regions(engine, image, config, roi=None, min_confidence=None):
     for index, region in enumerate(regions, 1):
         region["id"] = index
 
-    return regions, elapsed
+    if not with_image:
+        return regions, elapsed
+
+    unwarped = None
+    if config["use_doc_unwarping"]:
+        unwarped = np.ascontiguousarray(result["doc_preprocessor_res"]["output_img"])
+        if unwarped.shape[:2] != (crop_h, crop_w):
+            unwarped = cv2.resize(unwarped, (crop_w, crop_h), interpolation=cv2.INTER_CUBIC)
+
+    return regions, elapsed, unwarped
 
 
 def find_thai_font(requested=None):
@@ -614,6 +681,25 @@ def save_framed(path, image, regions, font=None, font_size=None, roi=None):
 def annotation_paths(folder, relative):
     base = Path(folder) / Path(relative).parent / f"{Path(relative).stem}_gt"
     return tuple(Path(str(base) + suffix) for suffix in (".json", ".png"))
+
+
+def uvdoc_image_path(folder, relative):
+    """UVDoc-unwarped copy of the source image, saved next to its OCR draft."""
+    json_path, _ = annotation_paths(folder, relative)
+    return json_path.with_name(json_path.stem + "_uv_doc.png")
+
+
+def save_image(path, image):
+    import cv2
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ok, encoded = cv2.imencode(".png", image)
+
+    if not ok:
+        raise RuntimeError(f"Cannot encode {path}")
+
+    encoded.tofile(path)
 
 
 def validate_annotations(data, width, height):
